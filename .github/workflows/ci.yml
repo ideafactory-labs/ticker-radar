@@ -75,6 +75,7 @@ jobs:
           SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
         run: |
           python3 -m radar.build --out build/probe | tee build-probe.txt
+          python3 -m radar.audit build/probe/prices.json NVDA SPY AAPL || true
           python3 - <<'PY' | tee gist-probe.txt
           import json, pathlib
           p = pathlib.Path("build/probe/gist.json")
