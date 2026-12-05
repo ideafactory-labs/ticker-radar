@@ -188,6 +188,87 @@ if (!LIVE) await check('a stale cached script heals itself: one reload, then eve
   await context.close();
 });
 
+if (!LIVE) await check('tax maths: long-term date, leap day, wash-sale window', async () => {
+  const { context, page } = await open();
+  const r = await page.evaluate(() => {
+    const M = window.TickerRadarMath;
+    return {
+      lt: M.longTermDate('2025-03-10'), leap: M.longTermDate('2024-02-29'), yearEnd: M.longTermDate('2025-12-31'),
+      notYet: M.isLongTerm('2025-11-26', '2026-11-26'), onDay: M.isLongTerm('2025-11-26', '2026-11-27'),
+      wash30: M.washSaleRisk([{ tk: 'X', date: '2026-10-26' }], 'X', '2026-11-25'), wash31: M.washSaleRisk([{ tk: 'X', date: '2026-10-25' }], 'X', '2026-11-25'),
+      cls: [M.assetClass('SGOV', 'ETF'), M.assetClass('TLT', 'ETF'), M.assetClass('GLD', 'ETF'), M.assetClass('QQQ', 'ETF'), M.assetClass('NVDA', 'Nasdaq')],
+    };
+  });
+  assert.equal(r.lt, '2026-03-11', 'long-term the day after the one-year anniversary');
+  assert.equal(r.leap, '2025-03-01', 'Feb 29 purchase: anniversary Feb 28, long-term Mar 1');
+  assert.equal(r.yearEnd, '2027-01-01');
+  assert.equal(r.notYet, false, 'exactly one year is not more than one year');
+  assert.equal(r.onDay, true);
+  assert.equal(r.wash30, true, 'bought 30 days ago: inside the window');
+  assert.equal(r.wash31, false, 'bought 31 days ago: outside');
+  assert.deepEqual(r.cls, ['Cash-like', 'Bonds', 'Gold & metals', 'Stock funds', 'Individual stocks']);
+  await context.close();
+});
+
+if (!LIVE) await check('portfolio: add lots, value them, tax check with wash-sale warning, briefing speaks to you, survives reload and moves devices', async () => {
+  const { context, page, errors, requests } = await open();
+  // the briefing starts with market lines and a nudge to add holdings
+  await page.waitForSelector('#briefing-panel[data-ready="1"]');
+  assert.match(await page.locator('#briefing').textContent(), /Add what you own/);
+  assert.match(await page.locator('#briefing').textContent(), /Your watchlist\. NVDA moved \+7\.9% this week/);
+  assert.match(await page.locator('#briefing').textContent(), /Your cash\. Short-term US Treasury bills pay 4\.15%/);
+  async function add(tk, shares, cost, date) {
+    await page.fill('#pf-tk', tk); await page.fill('#pf-shares', String(shares)); await page.fill('#pf-cost', String(cost)); await page.fill('#pf-date', date);
+    await page.click('#pf-form button[type=submit]');
+  }
+  await add('ZZZZZ', 1, 1, '2026-01-01');
+  assert.match(await page.locator('#pf-msg').textContent(), /isn’t a US-listed ticker/);
+  await add('NVDA', 10, 200, '2025-11-26');
+  await add('AAPL', 5, 150, '2024-01-02');
+  await add('NVDA', 2, 120, '2026-11-10');
+  await page.waitForFunction(() => document.querySelectorAll('table.pf tbody tr').length === 3);
+  const foot = await page.locator('table.pf tfoot').textContent();
+  assert.match(foot, /\$2,990/, 'cost basis');
+  assert.match(foot, /\$2,533/, 'value at the fixture closes');
+  assert.match(foot, /-\$457/, 'total gain');
+  const rows = await page.locator('table.pf tbody tr').allTextContents();
+  assert.match(rows[0], /AAPL.*Long-term/s);
+  assert.match(rows[1], /NVDA.*-\$658.*Short-term.*long-term from Nov 27.*2 days/s);
+  assert.match(await page.locator('#pf-alloc').textContent(), /Individual stocks 100%.*NVDA is 64% of your portfolio/s);
+  // tax check opens itself in the last quarter
+  const tax = page.locator('#pf-tax');
+  assert.equal(await tax.evaluate((d) => d.open), true);
+  const taxText = await tax.textContent();
+  assert.match(taxText, /36 days to Dec 31/);
+  assert.match(taxText, /Short-term \(held 1 year or less\)\s*-\$630/);
+  assert.match(taxText, /Long-term \(held over 1 year\)\s*\+\$173/);
+  assert.match(taxText, /NVDA bought Nov 26: -\$658 \(short-term\) wash-sale risk/);
+  // the briefing now talks about your money first
+  const brief = await page.locator('#briefing .bi.mine').allTextContents();
+  assert.match(brief[0], /Your portfolio is worth \$2,533/);
+  assert.ok(brief.some((b) => /Before year end.*\$658 of unrealised losses across 1 holding/.test(b)), brief.join(' | '));
+  assert.ok(brief.some((b) => /Concentration.*NVDA is 64%/.test(b)));
+  // the whole page never names your holdings in a request
+  const origin = new URL(base).origin;
+  assert.deepEqual(requests.filter((u) => u.startsWith(origin) && /NVDA|AAPL/.test(u)), []);
+  await page.screenshot({ path: `${OUT}/5-portfolio.png`, fullPage: true });
+  // survives a reload
+  await page.reload(); await page.waitForSelector('body[data-ready="1"]');
+  await page.waitForFunction(() => document.querySelectorAll('table.pf tbody tr').length === 3);
+  // removing a lot updates everything
+  await page.locator('table.pf tbody tr').nth(2).locator('button.x').click();
+  await page.waitForFunction(() => document.querySelectorAll('table.pf tbody tr').length === 2);
+  // the code carries holdings to another browser
+  const code = await page.locator('#code').inputValue();
+  await context.close();
+  const b = await open();
+  await b.page.fill('#paste', code); await b.page.click('#import');
+  await b.page.waitForFunction(() => document.querySelectorAll('table.pf tbody tr').length === 2);
+  assert.match(await b.page.locator('#move-msg').textContent(), /and 2 holdings/);
+  assert.deepEqual(errors, []);
+  await b.context.close();
+});
+
 await check('a ticker without price data says so instead of showing a number', async () => {
   const { context, page } = await open();
   await page.fill('#q', 'microsoft');

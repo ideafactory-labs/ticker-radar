@@ -35,7 +35,7 @@
 
   // ---------- state on this device ----------
   const KEY = 'ticker-radar.v1';
-  const DEFAULT = { watch: [{ tk: 'NVDA', alert: 5 }, { tk: 'AAPL', alert: 5 }, { tk: 'SPY', alert: 3 }, { tk: 'SGOV', alert: 2 }], ipos: [], inds: null, lastVisit: null, seen: {} };
+  const DEFAULT = { watch: [{ tk: 'NVDA', alert: 5 }, { tk: 'AAPL', alert: 5 }, { tk: 'SPY', alert: 3 }, { tk: 'SGOV', alert: 2 }], ipos: [], inds: null, lastVisit: null, seen: {}, holdings: [] };
   function load() { try { const s = JSON.parse(localStorage.getItem(KEY)); return s && Array.isArray(s.watch) ? Object.assign({}, DEFAULT, s) : null; } catch (e) { return null; } }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* storage blocked: page still works for this visit */ } }
   const state = load() || JSON.parse(JSON.stringify(DEFAULT));
@@ -403,9 +403,195 @@
     if (doc && doc.notes) $('src-cal').textContent = 'Fed dates: ' + doc.notes.fomc + ' · Release dates: ' + doc.notes.bls;
   }
 
+
+  // ---------- portfolio and tax maths (pure; exposed for tests) ----------
+  // US rules, simplified and stated on the page: a holding is long-term when sold more than
+  // one year after purchase (the holding period starts the day after you buy); selling at a
+  // loss and buying the same security within 30 days before or after is a "wash sale" and the
+  // loss can't be claimed yet; up to $3,000 a year of net losses can offset ordinary income.
+  const M = {
+    longTermDate(buy) {
+      const [y, m, d] = buy.split('-').map(Number);
+      const anniv = new Date(y + 1, m - 1, d);
+      if (anniv.getMonth() !== m - 1) anniv.setDate(0); // Feb 29 bought -> Feb 28 anniversary
+      anniv.setDate(anniv.getDate() + 1);
+      return iso(anniv);
+    },
+    isLongTerm(buy, todayIso) { return todayIso >= M.longTermDate(buy); },
+    daysBetween(a, b) { return Math.round((parseDay(b) - parseDay(a)) / DAY); },
+    lot(h, price, todayIso) {
+      const cost = h.shares * h.cost;
+      const out = { ...h, costBasis: cost, price: null, value: null, gain: null, gainPct: null, ltDate: M.longTermDate(h.date) };
+      out.term = M.isLongTerm(h.date, todayIso) ? 'long' : 'short';
+      out.daysToLong = out.term === 'long' ? 0 : M.daysBetween(todayIso, out.ltDate);
+      if (price) {
+        out.price = price.close; out.value = h.shares * price.close; out.gain = out.value - cost;
+        out.gainPct = cost > 0 ? (out.gain / cost) * 100 : null;
+        out.weekAgo = price.chg_1w != null ? out.value / (1 + price.chg_1w / 100) : null;
+      }
+      return out;
+    },
+    // Another purchase of the same ticker within 30 days of today: selling this lot at a loss
+    // now would be a wash sale for those shares.
+    washSaleRisk(holdings, tk, todayIso) {
+      return holdings.some((h) => h.tk === tk && h.date <= todayIso && M.daysBetween(h.date, todayIso) <= 30);
+    },
+    assetClass(tk, exch) {
+      if (['SGOV', 'BIL', 'SHV', 'USFR', 'TFLO'].includes(tk)) return 'Cash-like';
+      if (['AGG', 'BND', 'TLT', 'IEF', 'SHY', 'TIP', 'LQD', 'HYG', 'VCIT', 'MUB'].includes(tk)) return 'Bonds';
+      if (['GLD', 'IAU', 'SLV', 'GLDM'].includes(tk)) return 'Gold & metals';
+      return exch === 'ETF' ? 'Stock funds' : 'Individual stocks';
+    },
+  };
+  window.TickerRadarMath = M;
+
+  const usd = (v, d = 0) => (v < 0 ? '-' : '') + '$' + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+  const usdSigned = (v, d = 0) => (v > 0 ? '+' : v < 0 ? '-' : '') + '$' + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+  const exchOf = (tk) => { const r = (D.searchIndex || []).find((x) => x[0] === tk); return r ? r[2] : ''; };
+
+  async function portfolioLots() {
+    const doc = await allPrices();
+    const t = iso(today);
+    return state.holdings.map((h) => M.lot(h, doc && doc.data[h.tk], t));
+  }
+
+  async function renderPortfolio() {
+    await ensureIndex();
+    const lots = await portfolioLots();
+    const t = iso(today);
+    const body = $('pf-body');
+    if (!lots.length) {
+      body.innerHTML = `<div class="empty">Add what you own to see its value, gains, how long you’ve held it (which decides the tax rate when you sell) and how your money is spread. Each purchase is a separate line, because each one has its own price and date.</div>`;
+      $('pf-alloc').innerHTML = ''; $('pf-tax').hidden = true; return;
+    }
+    const priced = lots.filter((l) => l.value != null);
+    const total = priced.reduce((a, l) => a + l.value, 0), basis = priced.reduce((a, l) => a + l.costBasis, 0);
+    const rows = lots.map((l, i) => {
+      const gainCls = l.gain == null ? 'muted' : l.gain >= 0 ? 'up' : 'down';
+      const held = l.term === 'long' ? '<span class="tag good">Long-term</span>'
+        : `<span class="tag">Short-term</span><small>long-term from ${esc(fmtDate(l.ltDate))}${l.daysToLong <= 60 ? ` · ${l.daysToLong} days` : ''}</small>`;
+      return `<tr><td><strong>${esc(l.tk)}</strong><small>${esc(nameOf(l.tk))}</small></td><td>${l.shares.toLocaleString()}</td>
+        <td>${usd(l.cost, 2)}<small>${esc(fmtDate(l.date))}</small></td><td>${l.price != null ? usd(l.price, 2) : '<span class="muted">no price</span>'}</td>
+        <td>${l.value != null ? usd(l.value) : '—'}</td>
+        <td class="${gainCls}">${l.gain != null ? usdSigned(l.gain) + `<small>${l.gainPct >= 0 ? '+' : ''}${l.gainPct.toFixed(1)}%</small>` : '—'}</td>
+        <td class="held">${held}</td><td><button type="button" class="x" data-pf-rm="${i}" aria-label="Remove ${esc(l.tk)} bought ${esc(l.date)}">✕</button></td></tr>`;
+    }).join('');
+    const tg = total - basis;
+    body.innerHTML = `<div class="scroll"><table class="pf"><thead><tr><th>Holding</th><th>Shares</th><th>Paid / date</th><th>Price</th><th>Value</th><th>Gain</th><th>Held</th><th></th></tr></thead>
+      <tbody>${rows}</tbody><tfoot><tr><td>Total</td><td></td><td>${usd(basis)}<small>cost</small></td><td></td><td>${usd(total)}</td>
+      <td class="${tg >= 0 ? 'up' : 'down'}">${usdSigned(tg)}<small>${basis ? ((tg / basis) * 100).toFixed(1) : '0.0'}%</small></td><td></td><td></td></tr></tfoot></table></div>`;
+    // allocation
+    const by = {};
+    priced.forEach((l) => { const c = M.assetClass(l.tk, exchOf(l.tk)); by[c] = (by[c] || 0) + l.value; });
+    const order = ['Individual stocks', 'Stock funds', 'Bonds', 'Cash-like', 'Gold & metals'];
+    const segs = order.filter((c) => by[c]).map((c, i) => ({ c, v: by[c], pct: (by[c] / total) * 100, cls: 'a' + i }));
+    const byTk = {}; priced.forEach((l) => { byTk[l.tk] = (byTk[l.tk] || 0) + l.value; });
+    const big = Object.entries(byTk).filter(([, v]) => v / total > 0.2).sort((a, b) => b[1] - a[1]);
+    $('pf-alloc').innerHTML = total > 0 ? `<div class="eyebrow">How your money is spread</div>
+      <div class="allocbar" role="img" aria-label="Allocation">${segs.map((x) => `<span class="${x.cls}" style="width:${x.pct.toFixed(2)}%"></span>`).join('')}</div>
+      <div class="alloclegend">${segs.map((x) => `<span><i class="${x.cls}"></i>${esc(x.c)} <strong>${x.pct.toFixed(0)}%</strong></span>`).join('')}</div>
+      ${big.length ? `<p class="note">${big.map(([tk, v]) => `${esc(tk)} is ${((v / total) * 100).toFixed(0)}% of your portfolio.`).join(' ')} A single holding above about 20% means one company’s news can move your whole portfolio.</p>` : ''}` : '';
+    renderTax(lots, t);
+  }
+
+  function renderTax(lots, t) {
+    const box = $('pf-tax');
+    const priced = lots.filter((l) => l.gain != null);
+    if (!priced.length) { box.hidden = true; return; }
+    box.hidden = false;
+    const sum = (f) => priced.filter(f).reduce((a, l) => a + l.gain, 0);
+    const stG = sum((l) => l.term === 'short' && l.gain > 0), stL = sum((l) => l.term === 'short' && l.gain < 0);
+    const ltG = sum((l) => l.term === 'long' && l.gain > 0), ltL = sum((l) => l.term === 'long' && l.gain < 0);
+    const losers = priced.filter((l) => l.gain < 0).sort((a, b) => a.gain - b.gain);
+    const soon = priced.filter((l) => l.term === 'short' && l.gain > 0 && l.daysToLong <= 60);
+    const yearEnd = `${today.getFullYear()}-12-31`; const left = M.daysBetween(t, yearEnd);
+    box.open = today.getMonth() >= 9;
+    $('pf-tax-sum').textContent = left >= 0 && today.getMonth() >= 9 ? `Year-end tax check · ${left} days to Dec 31` : 'Tax check';
+    $('pf-tax-body').innerHTML = `
+      <div class="stats">
+        <div class="stat"><span class="stat-label">Short-term (held 1 year or less)</span><span class="stat-value num">${usdSigned(stG + stL)}</span><span class="stat-note">${usdSigned(stG)} gains · ${usdSigned(stL)} losses · taxed like income</span></div>
+        <div class="stat"><span class="stat-label">Long-term (held over 1 year)</span><span class="stat-value num">${usdSigned(ltG + ltL)}</span><span class="stat-note">${usdSigned(ltG)} gains · ${usdSigned(ltL)} losses · usually a lower rate</span></div>
+      </div>
+      ${losers.length ? `<div class="eyebrow">Losses you could realise before Dec 31</div>
+      <ul class="taxlist">${losers.map((l) => `<li><strong>${esc(l.tk)}</strong> bought ${esc(fmtDate(l.date))}: ${usdSigned(l.gain)} (${l.term}-term)${M.washSaleRisk(state.holdings, l.tk, t) ? ` <span class="tag bad">wash-sale risk</span> you bought ${esc(l.tk)} in the last 30 days, so a loss sold now may not count yet` : ''}</li>`).join('')}</ul>
+      <p class="rule">Selling at a loss can offset gains you have realised this year, and up to $3,000 of other income; unused losses carry forward. If you buy the same security within 30 days before or after the sale, it is a “wash sale” and the loss is deferred. The sale must happen by Dec 31 to count for this year.</p>` : '<p>No holdings are at a loss, so there is nothing to harvest.</p>'}
+      ${soon.length ? `<div class="eyebrow">Turning long-term soon</div><ul class="taxlist">${soon.map((l) => `<li><strong>${esc(l.tk)}</strong> (${usdSigned(l.gain)} gain) becomes long-term on ${esc(fmtDay(l.ltDate))}, in ${l.daysToLong} days. Selling before then means the gain is taxed as ordinary income.</li>`).join('')}</ul>` : ''}
+      <p class="src">For information only, using simplified US federal rules and the latest closing prices. It ignores state tax, gains you already realised, and other accounts. Confirm with your tax software or an accountant before acting.</p>`;
+  }
+
+  $('pf-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await ensureIndex();
+    const tk = $('pf-tk').value.trim().toUpperCase();
+    const shares = parseFloat($('pf-shares').value), cost = parseFloat($('pf-cost').value), date = $('pf-date').value;
+    const msg = $('pf-msg');
+    if (!(D.searchIndex || []).some((r) => r[0] === tk)) { msg.textContent = `“${tk || '(blank)'}” isn’t a US-listed ticker we know. Check the symbol, e.g. NVDA or VOO.`; return; }
+    if (!(shares > 0)) { msg.textContent = 'Enter how many shares you bought (more than 0).'; return; }
+    if (!(cost > 0)) { msg.textContent = 'Enter the price you paid per share.'; return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date > iso(today)) { msg.textContent = 'Enter the date you bought it (not in the future).'; return; }
+    state.holdings.push({ tk, shares, cost, date });
+    state.holdings.sort((a, b) => a.tk.localeCompare(b.tk) || a.date.localeCompare(b.date));
+    save(); msg.textContent = `Added ${shares} ${tk}.`; $('pf-form').reset(); $('pf-date').max = iso(today);
+    renderPortfolio(); renderBriefing(); renderCode();
+  });
+  $('pf-body').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pf-rm]'); if (!b) return;
+    state.holdings.splice(+b.dataset.pfRm, 1); save(); renderPortfolio(); renderBriefing(); renderCode();
+  });
+  $('pf-date').max = iso(today);
+
+  // ---------- your briefing ----------
+  async function personalItems() {
+    const items = [];
+    const lots = await portfolioLots();
+    const priced = lots.filter((l) => l.value != null);
+    const t = iso(today);
+    if (priced.length) {
+      const total = priced.reduce((a, l) => a + l.value, 0);
+      const wk = priced.filter((l) => l.weekAgo != null);
+      const ago = wk.reduce((a, l) => a + l.weekAgo, 0), now = wk.reduce((a, l) => a + l.value, 0);
+      const chg = now - ago;
+      const movers = Object.values(priced.reduce((m, l) => { const k = l.tk; m[k] = m[k] || { tk: k, d: 0 }; if (l.weekAgo != null) m[k].d += l.value - l.weekAgo; return m; }, {})).sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
+      let text = `Your portfolio is worth ${usd(total)}` + (wk.length ? `, ${chg >= 0 ? 'up' : 'down'} ${usd(Math.abs(chg))} (${ago ? ((chg / ago) * 100).toFixed(1) : '0.0'}%) over the last week.` : '.');
+      if (movers[0] && Math.abs(movers[0].d) >= 1) text += ` The biggest mover was ${movers[0].tk} (${usdSigned(movers[0].d)}).`;
+      items.push({ title: 'Your portfolio', text, tone: chg < 0 ? 'caution' : 'good', personal: true });
+      const losses = priced.filter((l) => l.gain < 0);
+      if (losses.length && today.getMonth() >= 9) {
+        const amt = losses.reduce((a, l) => a + l.gain, 0);
+        items.push({ title: 'Before year end', text: `You have ${usd(Math.abs(amt))} of unrealised losses across ${losses.length} holding${losses.length > 1 ? 's' : ''}. Selling a losing position by Dec 31 can reduce this year’s tax on gains; see the tax check in Your portfolio for the details and the wash-sale rule.`, tone: 'neutral', personal: true });
+      }
+      const soon = priced.filter((l) => l.term === 'short' && l.gain > 0 && l.daysToLong <= 30);
+      if (soon.length) items.push({ title: 'Holding period', text: soon.map((l) => `${l.tk} turns long-term on ${fmtDate(l.ltDate)} (${l.daysToLong} days)`).join('; ') + '. Selling a gain after that date usually means a lower tax rate.', tone: 'neutral', personal: true });
+      const byTk = {}; priced.forEach((l) => { byTk[l.tk] = (byTk[l.tk] || 0) + l.value; });
+      const top = Object.entries(byTk).sort((a, b) => b[1] - a[1])[0];
+      if (top && top[1] / total > 0.3 && Object.keys(byTk).length > 1) items.push({ title: 'Concentration', text: `${top[0]} is ${((top[1] / total) * 100).toFixed(0)}% of your portfolio, so its swings drive most of your results.`, tone: 'caution', personal: true });
+    }
+    const docs = await Promise.all(state.watch.map((w) => loadPrice(w.tk)));
+    const watched = state.watch.map((w, i) => ({ tk: w.tk, p: docs[i] })).filter((x) => x.p && x.p.chg_1w != null && !state.holdings.some((h) => h.tk === x.tk));
+    const mover = watched.sort((a, b) => Math.abs(b.p.chg_1w) - Math.abs(a.p.chg_1w))[0];
+    if (mover && Math.abs(mover.p.chg_1w) >= 5) {
+      const h = headline(mover.p);
+      items.push({ title: 'Your watchlist', text: `${mover.tk} moved ${mover.p.chg_1w > 0 ? '+' : ''}${mover.p.chg_1w.toFixed(1)}% this week and is ${Math.abs(mover.p.from_high).toFixed(0)}% below its 52-week high${h ? ` (${h.text.toLowerCase()})` : ''}.`, tone: mover.p.chg_1w < 0 ? 'caution' : 'neutral', personal: true });
+    }
+    return items;
+  }
+
+  async function renderBriefing() {
+    const doc = D.briefing; const box = $('briefing-panel');
+    const mine = await personalItems();
+    const market = doc ? doc.data : [];
+    if (!mine.length && !market.length) { box.hidden = true; return; }
+    box.hidden = false;
+    $('src-briefing').textContent = doc ? 'as of ' + fmtDate(doc.as_of) : '';
+    const li = (it) => `<li class="bi ${esc(it.tone)}${it.personal ? ' mine' : ''}"><strong>${esc(it.title)}.</strong> ${esc(it.text)}</li>`;
+    const hint = state.holdings.length ? '' : `<li class="bi hint">Add what you own under <a href="#pf">Your portfolio</a> to see what this means for your own money.</li>`;
+    $('briefing').innerHTML = mine.map(li).join('') + hint + market.map(li).join('');
+    box.dataset.ready = '1';
+  }
+
   // ---------- move the list between devices ----------
   function renderCode() {
-    const payload = { w: state.watch.map((w) => [w.tk, w.alert]), i: state.ipos, n: state.inds };
+    const payload = { w: state.watch.map((w) => [w.tk, w.alert]), i: state.ipos, n: state.inds, h: state.holdings.map((h) => [h.tk, h.shares, h.cost, h.date]) };
     $('code').value = 'TR1.' + btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
   }
   $('copy').addEventListener('click', () => {
@@ -423,14 +609,16 @@
       state.watch = p.w.filter((x) => typeof x[0] === 'string').map((x) => ({ tk: x[0].toUpperCase().slice(0, 12), alert: [2, 3, 5, 8, 10].includes(x[1]) ? x[1] : 5 }));
       state.ipos = Array.isArray(p.i) ? p.i.map(String) : [];
       state.inds = Array.isArray(p.n) ? p.n.map(String) : null;
-      save(); $('paste').value = ''; $('move-msg').textContent = `Loaded ${state.watch.length} tickers.`;
-      renderCards(); renderAlerts(); renderIpos(); renderInds(); renderCode();
+      state.holdings = Array.isArray(p.h) ? p.h.filter((x) => typeof x[0] === 'string' && x[1] > 0 && x[2] > 0 && /^\d{4}-\d{2}-\d{2}$/.test(x[3]))
+        .map((x) => ({ tk: x[0].toUpperCase().slice(0, 12), shares: +x[1], cost: +x[2], date: x[3] })) : state.holdings;
+      save(); $('paste').value = ''; $('move-msg').textContent = `Loaded ${state.watch.length} tickers and ${state.holdings.length} holdings.`;
+      renderCards(); renderAlerts(); renderIpos(); renderInds(); renderCode(); renderPortfolio(); renderBriefing();
     } catch (e) { $('move-msg').textContent = 'That code was not recognised. Copy it again from the other device; it starts with TR1.'; }
   });
 
   // ---------- boot ----------
   async function boot() {
-    const names = ['bills', 'curve', 'auctions', 'indicators', 'ipos', 'filings', 'calendar', 'health', 'glance', 'gist'];
+    const names = ['bills', 'curve', 'auctions', 'indicators', 'ipos', 'filings', 'calendar', 'health', 'glance', 'gist', 'briefing'];
     const docs = await Promise.all(names.map((n) => getJSON('data/' + n + '.json')));
     names.forEach((n, i) => { D[n] = docs[i]; });
     ensureIndex().then(renderCards);
@@ -445,7 +633,7 @@
       $('asof').textContent = 'No data yet';
       $('banner').hidden = false; $('banner').innerHTML = '<b>No data yet.</b><span>The data refresh has not run. Numbers will appear after the next scheduled refresh.</span>';
     }
-    for (const fn of [renderGist, renderGlance, renderCards, renderRates, renderIpos, renderInds, renderCal, renderCode, renderAlerts]) {
+    for (const fn of [renderBriefing, renderGist, renderPortfolio, renderGlance, renderCards, renderRates, renderIpos, renderInds, renderCal, renderCode, renderAlerts]) {
       try { await fn(); } catch (e) { console.error('ticker-radar: ' + fn.name + ' failed', e); }
     }
     state.lastVisit = iso(today); save();

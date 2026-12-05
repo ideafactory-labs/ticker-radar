@@ -21,7 +21,7 @@ import sys
 import time
 import traceback
 
-from . import macro, net, parse
+from . import briefing, macro, net, parse
 
 HERE = pathlib.Path(__file__).parent
 
@@ -508,6 +508,20 @@ class Build:
         (self.out / "calendar.ics").write_text(_ics(events))
         self.health["calendar"] = {"ok": True, "items": len(events), "notes": notes}
 
+    def briefing(self):
+        def read(name):
+            p = self.out / f"{name}.json"
+            return json.loads(p.read_text())["data"] if p.exists() else None
+
+        def run():
+            gist = read("gist")
+            if not gist:
+                raise parse.ParseError("no gist to brief from")
+            items = briefing.build(gist, read("bills"), read("indicators"), read("glance"), read("calendar"), self.today)
+            return items, self.today.isoformat(), len(items)
+
+        self.section("briefing", "Built from the sections on this page", True, run)
+
     def run(self) -> dict:
         self.rates()
         self.indicators()
@@ -515,6 +529,7 @@ class Build:
         self.gist()
         self.ipos()
         self.calendar()
+        self.briefing()
         summary = {"built_at": _now(), "sources": self.health}
         self.write("health.json", summary)
         return summary

@@ -23,6 +23,12 @@
 
   <div class="sample" id="banner" role="status" hidden></div>
 
+  <section class="panel briefing" id="briefing-panel" aria-labelledby="h-briefing" hidden>
+    <div class="panel-head"><h2 id="h-briefing">Your briefing <button type="button" class="q" data-q="help-briefing" aria-expanded="false" aria-label="What is the briefing?">?</button></h2><span class="src" id="src-briefing"></span></div>
+    <p class="helpbox" id="help-briefing" hidden>A few plain sentences on what today’s numbers mean for ordinary money decisions: your cash, stocks, borrowing and the job market. Lines marked “You” come from your own portfolio and watchlist, worked out in this browser; nothing about them is sent anywhere. This explains and gives context. It never tells you to buy or sell, because that depends on your goals, timeline and how much risk you can take.</p>
+    <ul class="briefing-list" id="briefing"></ul>
+  </section>
+
   <section class="panel gist" id="gist-panel" aria-labelledby="h-gist" hidden>
     <div class="panel-head"><h2 id="h-gist">The gist <button type="button" class="q" data-q="help-gist" aria-expanded="false" aria-label="What is the gist?">?</button></h2><span class="src" id="src-gist"></span></div>
     <p class="helpbox" id="help-gist" hidden>Six dials that sum up the US economy and stock market. Green (OK) means nothing unusual, amber (Watch) means a warning sign is active, red (Alert) means the measure is at a level that has historically meant trouble or high risk. The arrow under each number shows which way it moved since the previous reading. Tap any dial to see what it means, why it matters, the numbers behind it and its history. These describe where things stand today; they are not forecasts or advice.</p>
@@ -41,6 +47,22 @@
     <div class="panel-head"><h2 id="h-glance">Markets at a glance <button type="button" class="q" data-q="help-glance" aria-expanded="false" aria-label="What is Markets at a glance?">?</button></h2><span class="src" id="src-glance"></span></div>
     <p class="helpbox" id="help-glance" hidden>Each row follows a whole market through one large fund (an ETF) that holds it, because fund prices are free and update daily. The price shown is the price of one share of the fund, not the index level: SPY holds the 500 companies of the S&amp;P 500 and trades near one-tenth of the index; QQQ holds the Nasdaq-100; VEA holds large companies in developed countries outside the US (Europe, Japan, Canada, Australia); VWO holds emerging markets such as China, India, Taiwan and Brazil; AGG holds the broad US bond market; TLT holds long-dated US Treasury bonds; GLD holds physical gold, with one share worth a little under a tenth of an ounce. These funds track their markets closely, so the percentage changes are a good guide. Day, 1m and YTD are the change over one day, one month and since the start of the year. Trend is ▲ when the price is above its average of the last 200 trading days.</p>
     <div class="scroll"><table id="glance"></table></div>
+  </section>
+
+  <section class="panel" id="pf" aria-labelledby="h-pf">
+    <div class="panel-head"><h2 id="h-pf">Your portfolio <button type="button" class="q" data-q="help-pf" aria-expanded="false" aria-label="How does the portfolio work?">?</button></h2><span class="src">Saved in this browser only</span></div>
+    <p class="helpbox" id="help-pf" hidden>Add each purchase you made: the ticker, how many shares, the price you paid per share and the date. Buying the same stock on different days? Add each one separately, because each purchase has its own price and holding period. The page values everything at the latest close, shows your gain or loss, how long you have held each purchase (more than one year usually means a lower tax rate when you sell), how your money is spread across stocks, funds, bonds, cash and gold, and a tax check for the end of the year. Everything stays in this browser; use “Move your watchlist” at the bottom to copy it to another device.</p>
+    <form class="pf-form" id="pf-form" autocomplete="off">
+      <label>Ticker<input id="pf-tk" required placeholder="NVDA" maxlength="12"></label>
+      <label>Shares<input id="pf-shares" type="number" step="any" min="0" required placeholder="10"></label>
+      <label>Price paid per share ($)<input id="pf-cost" type="number" step="any" min="0" required placeholder="150.00"></label>
+      <label>Date bought<input id="pf-date" type="date" required></label>
+      <button type="submit">Add</button>
+    </form>
+    <div class="src" id="pf-msg" role="status"></div>
+    <div id="pf-body"></div>
+    <div class="alloc" id="pf-alloc"></div>
+    <details class="taxbox" id="pf-tax" hidden><summary id="pf-tax-sum">Tax check</summary><div id="pf-tax-body"></div></details>
   </section>
 
   <section class="panel" aria-labelledby="h-watch">
@@ -93,8 +115,8 @@
   </section>
 
   <section class="panel" aria-labelledby="h-move">
-    <div class="panel-head"><h2 id="h-move">Move your watchlist</h2></div>
-    <p class="muted" style="margin:0">Your list lives only in this browser. Copy the code to take it to another phone or browser, then paste it there.</p>
+    <div class="panel-head"><h2 id="h-move">Move your watchlist and portfolio</h2></div>
+    <p class="muted" style="margin:0">Your watchlist and portfolio live only in this browser. Copy the code to take them to another phone or browser, then paste it there. Treat the code like a private note: it contains your holdings.</p>
     <div class="movebox">
       <input id="code" readonly aria-label="Your watchlist code">
       <button type="button" id="copy">Copy code</button>
@@ -107,8 +129,8 @@
   </section>
 
   <footer>
-    <span>Not investment advice. End-of-day data, not real-time. Sources: U.S. Treasury, TreasuryDirect, SEC EDGAR, FRED, the Federal Reserve, BLS (official); Stooq, Yahoo and Nasdaq (unofficial, labelled).</span>
-    <span>Your watchlist, watched IPOs and chosen indicators stay in this browser. The page only downloads public data files; nothing about your list is sent anywhere.</span>
+    <span>Not investment advice. End-of-day data, not real-time. Sources: U.S. Treasury, TreasuryDirect, SEC EDGAR, FRED, the Federal Reserve, BLS (official); Yahoo Finance and Nasdaq (unofficial, labelled).</span>
+    <span>Your portfolio, watchlist, watched IPOs and chosen indicators stay in this browser. The page only downloads public data files; nothing about your list is sent anywhere.</span>
     <span><a href="https://github.com/ideafactory-labs/ticker-radar">Source on GitHub</a> · <span id="health"></span></span>
   </footer>
 </div>
