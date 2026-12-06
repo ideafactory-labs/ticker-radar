@@ -141,6 +141,69 @@
     box.hidden = !box.hidden; b.setAttribute('aria-expanded', String(!box.hidden));
   });
 
+
+  // ---------- signals board: cards -> explanation -> the stocks behind it ----------
+  let openSignal = null;
+  const STATE_LABEL = { falling: 'Still falling', stabilising: 'Stabilising', uptrend: 'Uptrend' };
+  const stateTag = (st) => (st ? `<span class="tag st-${esc(st)}">${STATE_LABEL[st]}</span>` : '');
+  function stockTable(rows, opts = {}) {
+    if (!rows.length) return '<p class="muted">None right now.</p>';
+    const watching = (tk) => state.watch.some((w) => w.tk === tk);
+    return `<div class="scroll"><table class="sig"><thead><tr><th>${opts.first || 'Company'}</th><th>Price</th><th>1m</th><th class="wide">3m</th><th>From high</th><th>Trend</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr>
+      <td><strong>${esc(r.label || r.ticker)}</strong><small>${esc(r.label ? (r.note ? r.note + ' · ' : '') + r.ticker : r.name || '')}</small></td>
+      <td>$${money(r.close)}</td><td>${pctSpan(r.chg_1m, 0)}</td><td class="wide">${pctSpan(r.chg_3m, 0)}</td><td>${pctSpan(r.from_high, 0)}</td>
+      <td style="font-family:var(--body)">${stateTag(r.state)}</td>
+      <td>${watching(r.ticker) ? '<span class="muted">watching</span>' : `<button type="button" class="mini" data-watch="${esc(r.ticker)}" aria-label="Add ${esc(r.ticker)} to your watchlist">+ Watch</button>`}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  function signalDrill(c, d) {
+    if (c.key === 'tech') {
+      return `<div class="eyebrow">Inside tech · tap an area for its companies</div>` + d.tech.map((g) => `<details class="grp" data-grp="${esc(g.key)}">
+        <summary><span class="grp-name">${esc(g.name)}</span>${stateTag(g.state)}<span class="grp-stat num">${g.above_50d} of ${g.count} above 50-day avg</span><span class="grp-stat num">typical ${pctSpan(g.median.from_high, 0)} from high</span></summary>
+        <p class="src">${esc(g.what)} Typical stock: ${pctSpan(g.median.chg_1m, 0)} in a month, ${pctSpan(g.median.chg_ytd, 0)} this year.</p>${stockTable(g.members)}</details>`).join('')
+        + `<p class="rule"><strong>How to read “Trend”.</strong> Still falling: the price is below its 50-day average. Stabilising: back above the 50-day average but still below the 200-day. Uptrend: above both. An area’s label needs most of its companies to agree.</p>`;
+    }
+    if (c.key === 'us') {
+      const sc = d.scan;
+      return `<details class="grp"><summary><span class="grp-name">Far below their highs</span><span class="grp-stat num">${sc.dips.length} of ${sc.counted} large companies · 30% or more down</span></summary>${stockTable(sc.dips)}</details>
+        <details class="grp"><summary><span class="grp-name">At or near their highs</span><span class="grp-stat num">${sc.highs.length} within 3% of the 52-week high</span></summary>${stockTable(sc.highs)}</details>
+        <p class="rule">A list of what has moved, for awareness. A large fall is not by itself a reason to buy: most of these are still falling.</p>`;
+    }
+    if (c.key === 'intl' && d.international) {
+      const i = d.international;
+      return `<div class="eyebrow">By region · one fund per market</div>${stockTable(i.rows, { first: 'Market' })}
+        ${i.dollar ? `<p class="src">US dollar index: ${pctSpan(i.dollar.chg_3m)} in three months${i.dollar.chg_1y != null ? `, ${pctSpan(i.dollar.chg_1y)} in a year` : ''} (FRED, as of ${esc(fmtDate(i.dollar.as_of))}). When the dollar falls, foreign holdings are worth more in dollars.</p>` : ''}`;
+    }
+    return '';
+  }
+  function renderSignals() {
+    const doc = D.signals; const box = $('signals-panel');
+    if (!doc || !doc.data.cards.length) { box.hidden = true; return; }
+    box.hidden = false;
+    const d = doc.data;
+    $('src-signals').textContent = 'as of ' + fmtDate(doc.as_of);
+    $('sigcards').innerHTML = d.cards.map((c) => `<button type="button" class="sigcard ${esc(c.tone)}${openSignal === c.key ? ' open' : ''}" data-sig="${esc(c.key)}" aria-expanded="${openSignal === c.key}" aria-controls="sig-detail">
+      <span class="dial-name">${esc(c.title)}</span><span class="sig-head">${esc(c.headline)}</span><span class="dial-more">${openSignal === c.key ? 'Close ×' : 'What to know ›'}</span></button>`).join('');
+    const det = $('sig-detail'); const c = d.cards.find((x) => x.key === openSignal);
+    if (!c) { det.hidden = true; det.textContent = ''; return; }
+    det.hidden = false;
+    det.innerHTML = `<h3>${esc(c.title)}</h3>
+      <div class="three">
+        <div><div class="eyebrow">What the data shows</div><p>${esc(c.shows)}</p></div>
+        <div><div class="eyebrow">What disciplined investors often consider</div><p>${esc(c.consider)}</p></div>
+        <div><div class="eyebrow">The risk</div><p>${esc(c.risk)}</p></div>
+      </div>${signalDrill(c, d)}
+      <p class="src">General information built by fixed rules from the numbers on this page. It is not advice for your situation.</p>`;
+  }
+  $('sigcards').addEventListener('click', (e) => { const b = e.target.closest('[data-sig]'); if (!b) return; openSignal = openSignal === b.dataset.sig ? null : b.dataset.sig; renderSignals(); if (openSignal) $('sig-detail').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+  $('sig-detail').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-watch]'); if (!b) return;
+    const tk = b.dataset.watch;
+    if (!state.watch.some((w) => w.tk === tk)) state.watch.unshift({ tk, alert: 5 });
+    save(); const open = [...$('sig-detail').querySelectorAll('details[open]')].map((x) => x.querySelector('.grp-name').textContent);
+    renderSignals(); $('sig-detail').querySelectorAll('details').forEach((x) => { if (open.includes(x.querySelector('.grp-name').textContent)) x.open = true; });
+    renderCards(); renderAlerts(); renderCode(); renderBriefing();
+  });
+
   // ---------- signals ----------
   const sign = (v, d = 1) => (v > 0 ? '+' : '') + v.toFixed(d) + '%';
   const pctSpan = (v, d = 1) => (v == null ? '<span class="muted">n/a</span>' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : 'muted'}">${sign(v, d)}</span>`);
@@ -618,7 +681,7 @@
 
   // ---------- boot ----------
   async function boot() {
-    const names = ['bills', 'curve', 'auctions', 'indicators', 'ipos', 'filings', 'calendar', 'health', 'glance', 'gist', 'briefing'];
+    const names = ['bills', 'curve', 'auctions', 'indicators', 'ipos', 'filings', 'calendar', 'health', 'glance', 'gist', 'briefing', 'signals'];
     const docs = await Promise.all(names.map((n) => getJSON('data/' + n + '.json')));
     names.forEach((n, i) => { D[n] = docs[i]; });
     ensureIndex().then(renderCards);
@@ -633,7 +696,7 @@
       $('asof').textContent = 'No data yet';
       $('banner').hidden = false; $('banner').innerHTML = '<b>No data yet.</b><span>The data refresh has not run. Numbers will appear after the next scheduled refresh.</span>';
     }
-    for (const fn of [renderBriefing, renderGist, renderPortfolio, renderGlance, renderCards, renderRates, renderIpos, renderInds, renderCal, renderCode, renderAlerts]) {
+    for (const fn of [renderBriefing, renderGist, renderSignals, renderPortfolio, renderGlance, renderCards, renderRates, renderIpos, renderInds, renderCal, renderCode, renderAlerts]) {
       try { await fn(); } catch (e) { console.error('ticker-radar: ' + fn.name + ' failed', e); }
     }
     state.lastVisit = iso(today); save();
