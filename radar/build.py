@@ -21,7 +21,7 @@ import sys
 import time
 import traceback
 
-from . import briefing, macro, net, parse
+from . import briefing, macro, net, parse, signals
 
 HERE = pathlib.Path(__file__).parent
 
@@ -74,6 +74,8 @@ ETFS = {
     "AGG": "iShares Core US Aggregate Bond ETF", "BND": "Vanguard Total Bond Market ETF",
     "GLD": "SPDR Gold Shares", "SLV": "iShares Silver Trust", "XLF": "Financial Select Sector SPDR",
     "XLK": "Technology Select Sector SPDR", "XLE": "Energy Select Sector SPDR", "XLV": "Health Care Select Sector SPDR",
+    "VXUS": "Vanguard Total International Stock ETF", "VGK": "Vanguard FTSE Europe ETF", "EWJ": "iShares MSCI Japan ETF",
+    "MCHI": "iShares MSCI China ETF", "INDA": "iShares MSCI India ETF", "IGV": "iShares Expanded Tech-Software ETF",
     "KRE": "SPDR S&P Regional Banking ETF", "SMH": "VanEck Semiconductor ETF", "ARKK": "ARK Innovation ETF",
     "SCHD": "Schwab US Dividend Equity ETF", "VNQ": "Vanguard Real Estate ETF", "IBIT": "iShares Bitcoin Trust ETF",
 }
@@ -284,6 +286,7 @@ class Build:
         def prices():
             core = [t for ln in (HERE / "core_tickers.txt").read_text().splitlines()
                     if not ln.startswith("#") for t in ln.split()]
+            core += [t for g in signals.TECH_GROUPS for t in g["tickers"] if t not in core]
             core += [t for t in ETFS if t not in core]
             wide = [r["ticker"] for r in listed if not r.get("etf")] + [r["ticker"] for r in listed if r.get("etf") and r["ticker"] in ETFS]
             bundle: dict[str, dict] = {}
@@ -508,6 +511,37 @@ class Build:
         (self.out / "calendar.ics").write_text(_ics(events))
         self.health["calendar"] = {"ok": True, "items": len(events), "notes": notes}
 
+    def signals(self):
+        def read(name):
+            p = self.out / f"{name}.json"
+            return json.loads(p.read_text())["data"] if p.exists() else None
+
+        def run():
+            prices, gist = read("prices"), read("gist") or {"dials": []}
+            if not prices:
+                raise parse.ParseError("no prices to scan")
+            bills, curve = read("bills") or [], read("curve") or []
+            bill = next((b["yield"] for b in bills if b["label"] == "13-week bill"), None)
+            ten = next((c["now"] for c in curve if c["tenor"] == "10 Yr"), None)
+            infl_dial = next((d for d in gist["dials"] if d["key"] == "inflation"), None)
+            infl = float(infl_dial["value"].rstrip("%")) if infl_dial else None
+            large = [t for ln in (HERE / "core_tickers.txt").read_text().splitlines() if not ln.startswith("#") for t in ln.split()][:120]
+            try:
+                dollar = parse.fred_csv(self.src.text("fred_full", "DTWEXBGS", id="DTWEXBGS", tries=2), "DTWEXBGS")
+            except Exception:
+                dollar = None
+            search = read("search") or []
+            names = {r[0]: r[1] for r in search}
+            data = signals.build(prices, gist, bill, ten, infl, large, dollar, names)
+            if not data["cards"]:
+                raise parse.ParseError("no signal cards")
+            as_of = max(v["as_of"] for v in prices.values())
+            extra = {"cards": [c["key"] for c in data["cards"]], "tech": {g["key"]: g["state"] for g in data["tech"]},
+                     "dips": len(data["scan"]["dips"]), "highs": len(data["scan"]["highs"])}
+            return data, as_of, len(data["cards"]), extra
+
+        self.section("signals", "Built from prices and indicators on this page; dollar index from FRED", False, run)
+
     def briefing(self):
         def read(name):
             p = self.out / f"{name}.json"
@@ -529,6 +563,7 @@ class Build:
         self.gist()
         self.ipos()
         self.calendar()
+        self.signals()
         self.briefing()
         summary = {"built_at": _now(), "sources": self.health}
         self.write("health.json", summary)

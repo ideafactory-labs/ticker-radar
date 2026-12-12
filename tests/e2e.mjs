@@ -269,6 +269,42 @@ if (!LIVE) await check('portfolio: add lots, value them, tax check with wash-sal
   await b.context.close();
 });
 
+await check('signals: cards, then the explanation, then the companies; add to watchlist from there', async () => {
+  const { context, page, errors } = await open();
+  await page.locator('#sigcards .sigcard').first().waitFor();
+  const titles = await page.locator('#sigcards .dial-name').allTextContents();
+  assert.deepEqual(titles, ['Cash', 'Bonds', 'US stocks', 'Tech', 'International', 'Gold']);
+  assert.equal(await page.locator('#sig-detail').isVisible(), false, 'layer 2 starts closed');
+  await page.locator('.sigcard[data-sig="tech"]').click();
+  const det = page.locator('#sig-detail');
+  const text = await det.textContent();
+  assert.match(text, /What the data shows.*What disciplined investors often consider.*The risk/s);
+  assert.match(text, /not advice for your situation/);
+  const chips = det.locator('details.grp[data-grp="chips"]');
+  assert.equal(await chips.locator('table').isVisible(), false, 'layer 3 starts closed');
+  await chips.locator('summary').click();
+  assert.ok(await chips.locator('tbody tr').count() >= 3, 'chip companies listed');
+  assert.match(await chips.locator('tbody').textContent(), /Still falling|Stabilising|Uptrend/);
+  if (!LIVE) {
+    // AMD is not on the default watchlist: add it from the board
+    assert.equal(await page.locator('.card[data-tk="AMD"]').count(), 0);
+    await chips.locator('button[data-watch="AMD"]').click();
+    await page.waitForSelector('.card[data-tk="AMD"]');
+    assert.equal(await det.locator('details.grp[data-grp="chips"]').evaluate((d) => d.open), true, 'the open group stays open');
+    assert.match(await det.locator('details.grp[data-grp="chips"] tbody').textContent(), /watching/);
+  }
+  await page.locator('.sigcard[data-sig="intl"]').click();
+  assert.match(await det.textContent(), /By region/);
+  assert.ok(await det.locator('table.sig tbody tr').count() >= 2);
+  await page.locator('.sigcard[data-sig="us"]').click();
+  assert.match(await det.textContent(), /Far below their highs.*At or near their highs/s);
+  await page.locator('#signals-panel').screenshot({ path: `${OUT}/6-signals.png` });
+  await page.locator('.sigcard[data-sig="us"]').click();
+  assert.equal(await det.isVisible(), false, 'second tap closes it');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 await check('a ticker without price data says so instead of showing a number', async () => {
   const { context, page } = await open();
   await page.fill('#q', 'microsoft');

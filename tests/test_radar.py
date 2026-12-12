@@ -233,8 +233,13 @@ class FullBuild(unittest.TestCase):
             rec = next(d for d in gist["dials"] if d["key"] == "recession")["record"]
             self.assertEqual((rec["hits"], rec["recessions"], rec["false_alarms"]), (3, 3, 1))
             self.assertEqual(gist["recessions"][0], ["2001-03-01", "2001-12-01"])
+            sig = json.loads((out / "signals.json").read_text())["data"]
+            self.assertEqual([c["key"] for c in sig["cards"]], ["cash", "bonds", "us", "tech", "intl", "gold"])
+            self.assertEqual([g["key"] for g in sig["tech"]], ["chips"])       # the only group with 3+ fixture members
+            self.assertEqual(sig["international"]["benchmark"], "VXUS")
+            self.assertEqual(sig["international"]["dollar"]["direction"], "little changed")
             glance = json.loads((out / "glance.json").read_text())["data"]
-            self.assertEqual([g["ticker"] for g in glance], ["SPY", "VEA", "AGG", "GLD"])  # those with fixtures, in display order
+            self.assertEqual([g["ticker"] for g in glance], ["SPY", "VEA", "VWO", "AGG", "TLT", "GLD"])  # those with fixtures, in display order
             self.assertEqual(glance[0]["label"], "US stocks")
             search = json.loads((out / "search.json").read_text())["data"]
             self.assertIn(["BAC", "Bank of America Corporation", "NYSE"], search)

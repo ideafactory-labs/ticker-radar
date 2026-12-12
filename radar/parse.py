@@ -324,7 +324,7 @@ def price_signals(series: list[tuple[str, float]]) -> dict:
     closes = [c for _, c in series]
     n = len(closes)
     last = closes[-1]
-    out: dict = {k: None for k in ("chg_1w", "chg_1m", "chg_3m", "chg_ytd", "vs_ma50", "vs_ma200", "cross", "week_z")}
+    out: dict = {k: None for k in ("chg_1w", "chg_1m", "chg_3m", "chg_ytd", "chg_1y", "vs_ma50", "vs_ma200", "cross", "week_z")}
     for key, d in (("chg_1w", 5), ("chg_1m", 21), ("chg_3m", 63)):
         if n > d:
             out[key] = _pct(last, closes[-1 - d])
@@ -333,6 +333,8 @@ def price_signals(series: list[tuple[str, float]]) -> dict:
     if prior:  # last close of the previous year is the YTD base
         out["chg_ytd"] = _pct(last, prior[-1])
     yr = closes[-252:]
+    if n >= 240:  # about a year of trading days
+        out["chg_1y"] = _pct(last, closes[-252] if n >= 252 else closes[0])
     out["from_high"] = _pct(last, max(yr))
     out["from_low"] = _pct(last, min(yr))
     ma50, ma200 = _sma(closes, 50), _sma(closes, 200)
