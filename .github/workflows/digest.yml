@@ -1,0 +1,67 @@
+name: digest
+
+# Weekly digest: every Monday, open an issue with the week's story. GitHub emails new
+# issues to people watching the repository and to the assignee, so this is the "tell me,
+# don't make me look" channel. Market-wide information only: watchlists and portfolios
+# live in each visitor's browser and never reach this repository.
+on:
+  schedule:
+    - cron: "40 13 * * 1"   # Mondays 8:40am ET in winter, after the morning data refresh
+  workflow_dispatch:
+  pull_request:
+    paths: ["radar/digest.py", ".github/workflows/digest.yml"]
+
+permissions:
+  contents: read
+
+env:
+  SITE: https://ideafactory-labs.github.io/ticker-radar/
+
+jobs:
+  # On pull requests: build the digest from the live site and show it, but post nothing.
+  preview:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the digest (not posted)
+        run: |
+          python3 -m radar.digest --base "$SITE" --title-out title.txt > digest.md
+          { echo "### Preview: $(cat title.txt)"; echo; cat digest.md; } >> "$GITHUB_STEP_SUMMARY"
+          head -n 12 digest.md
+
+  post:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      # Who gets the email even if they are not watching the repository.
+      ASSIGNEE: ${{ vars.DIGEST_ASSIGNEE || 'krmayankk' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the previous digest (for "what changed")
+        run: |
+          gh api "repos/$REPO/issues?labels=digest&state=all&per_page=1&creator=github-actions%5Bbot%5D" --jq '.[0].body // ""' > previous.md
+          wc -c previous.md
+      - name: Build this week's digest
+        run: python3 -m radar.digest --base "$SITE" --previous previous.md --title-out title.txt > digest.md
+      - name: Close earlier digests, then post the new one
+        run: |
+          gh api "repos/$REPO/labels" -f name=digest -f color=0b7a5c -f description="Weekly digest" >/dev/null 2>&1 || true
+          for n in $(gh api "repos/$REPO/issues?labels=digest&state=open&per_page=20&creator=github-actions%5Bbot%5D" --jq '.[].number'); do
+            gh api -X PATCH "repos/$REPO/issues/$n" -f state=closed -f state_reason=completed >/dev/null
+          done
+          if ! gh api "repos/$REPO/issues" -f title="$(cat title.txt)" -F body=@digest.md -f "labels[]=digest" -f "assignees[]=$ASSIGNEE" --jq '.html_url'; then
+            echo "Could not assign $ASSIGNEE; posting without an assignee."
+            gh api "repos/$REPO/issues" -f title="$(cat title.txt)" -F body=@digest.md -f "labels[]=digest" --jq '.html_url'
+          fi
